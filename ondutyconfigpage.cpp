@@ -572,88 +572,94 @@ void OnDutyConfigPage::onExportToUnified() {
                                  QStringLiteral("当前配置没有可导出的名单。"));
         return;
     }
-    QList<rt::Roster> unified;
-    rt::RosterStore::loadAll(unified);
-    QStringList options;
-    for (const rt::Roster &r : unified)
-        options.append(r.name.isEmpty() ? r.id : r.name);
-    const QString newOption = QStringLiteral("新建统一名单...");
-    options.append(newOption);
+    m_rosterTable->finishColumnEdit(true);
+    saveRosterFromTable();
+
+    QList<rt::Roster> rosters;
+    rt::RosterStore::loadAll(rosters);
+
+    QString defaultName = rosters.isEmpty() ? QStringLiteral("统一名单")
+                                            : rosters.first().name;
+    QStringList names;
+    for (const rt::Roster &r : rosters)
+        names.append(r.name);
+    if (names.isEmpty())
+        names.append(defaultName);
+    int defaultIndex = names.indexOf(defaultName);
+    if (defaultIndex < 0) {
+        names.prepend(defaultName);
+        defaultIndex = 0;
+    }
     bool ok = false;
-    const QString targetName = QInputDialog::getItem(
-        this, QStringLiteral("导出到统一名单"), QStringLiteral("请选择目标统一名单："),
-        options, 0, false, &ok);
-    if (!ok || targetName.isEmpty())
+    const QString target =
+        QInputDialog::getItem(this, QStringLiteral("导出到统一名单"),
+                              QStringLiteral("目标名单（可选已有或输入新名称）："),
+                              names, defaultIndex, true, &ok)
+            .trimmed();
+    if (!ok || target.isEmpty())
         return;
 
-    rt::Roster target;
-    bool isNew = false;
-    if (targetName == newOption) {
-        const QString name = QInputDialog::getText(
-            this, QStringLiteral("新建统一名单"), QStringLiteral("统一名单名称："),
-            QLineEdit::Normal, m_roster.name, &ok);
-        if (!ok || name.trimmed().isEmpty())
-            return;
-        target.id = rt::RosterStore::newRosterId(unified);
-        target.name = name.trimmed();
-        isNew = true;
-    } else {
-        for (const rt::Roster &r : unified) {
-            if ((r.name.isEmpty() ? r.id : r.name) == targetName) {
-                target = r;
-                break;
-            }
-        }
-        if (target.id.isEmpty())
-            return;
+    rt::Roster roster;
+    const bool exists = rt::findRosterByName(rosters, target) != nullptr;
+    if (exists)
+        roster = *rt::findRosterByName(rosters, target);
+    else {
+        roster.id = rt::RosterStore::newRosterId(rosters);
+        roster.name = target;
     }
 
+    int exported = 0;
     for (const rt::RosterMember &local : m_roster.members) {
+        const QString en = local.enName.trimmed();
+        const QString zh = local.zhName.trimmed();
+        if (en.isEmpty() && zh.isEmpty())
+            continue;
         rt::RosterMember *hit = nullptr;
-        for (rt::RosterMember &m : target.members) {
-            if (!local.enName.trimmed().isEmpty() &&
-                m.enName.trimmed() == local.enName.trimmed()) {
-                hit = &m;
-                break;
-            }
-            if (!local.zhName.trimmed().isEmpty() &&
-                m.zhName.trimmed() == local.zhName.trimmed()) {
-                hit = &m;
-                break;
+        if (!en.isEmpty()) {
+            for (rt::RosterMember &m : roster.members) {
+                if (m.enName.trimmed() == en) {
+                    hit = &m;
+                    break;
+                }
             }
         }
-        if (hit) {
-            if (!local.zhName.trimmed().isEmpty())
-                hit->zhName = local.zhName.trimmed();
-            if (!local.enName.trimmed().isEmpty())
-                hit->enName = local.enName.trimmed();
-        } else {
+        if (!hit && !zh.isEmpty()) {
+            for (rt::RosterMember &m : roster.members) {
+                if (m.zhName.trimmed() == zh) {
+                    hit = &m;
+                    break;
+                }
+            }
+        }
+        if (!hit) {
             rt::RosterMember m;
-            m.id = rt::RosterStore::newMemberId(target);
-            m.zhName = local.zhName.trimmed();
-            m.enName = local.enName.trimmed();
-            target.members.append(m);
+            m.id = rt::RosterStore::newMemberId(roster);
+            roster.members.append(m);
+            hit = &roster.members.last();
         }
+        if (!zh.isEmpty())
+            hit->zhName = zh;
+        if (!en.isEmpty())
+            hit->enName = en;
+        ++exported;
     }
-    if (isNew) {
-        unified.append(target);
+
+    if (exists) {
+        if (rt::Roster *dst = rt::findRosterByName(rosters, target))
+            *dst = roster;
     } else {
-        for (int i = 0; i < unified.size(); ++i) {
-            if (unified.at(i).id == target.id) {
-                unified[i] = target;
-                break;
-            }
-        }
+        rosters.append(roster);
     }
-    if (!rt::RosterStore::saveAll(unified)) {
-        QMessageBox::warning(this, QStringLiteral("导出到统一名单"),
+
+    if (!rt::RosterStore::saveAll(rosters)) {
+        QMessageBox::warning(this, QStringLiteral("导出失败"),
                              QStringLiteral("无法写入统一名单文件：%1")
                                  .arg(rt::RosterStore::sharedRostersFilePath()));
         return;
     }
-    QMessageBox::information(this, QStringLiteral("导出到统一名单"),
-                             QStringLiteral("已将 OnDuty 独立名单「%1」导出到统一名单「%2」。")
-                                 .arg(m_roster.name, target.name));
+    QMessageBox::information(
+        this, QStringLiteral("导出完成"),
+        QStringLiteral("已导出 %1 人到名单“%2”。").arg(exported).arg(target));
 }
 
 void OnDutyConfigPage::onAddMember() {

@@ -1,6 +1,6 @@
 /**
  * @file ondutymainpage.h
- * @brief 值日主界面：按配置分列展示今天前后各三天的值日内容。
+ * @brief 值日主界面：按配置分列展示指定日期前后各三天的值日内容。
  *
  * @author ClassToolsLab
  *
@@ -29,6 +29,7 @@
 
 class OnDutyStore;
 class QTableWidget;
+class QDateEdit;
 class QLabel;
 class QTimer;
 
@@ -41,9 +42,12 @@ public:
 private:
     OnDutyStore *m_store = nullptr;
     QLabel *m_todayLabel = nullptr;
+    QDateEdit *m_dateEdit = nullptr;
     QTableWidget *m_table = nullptr;
     QLabel *m_emptyLabel = nullptr;
     QDate m_lastDate;
+    QDate m_baseDate;
+    bool m_followToday = true;
 };
 
 #endif // ONDUTYMAINPAGE_H

@@ -26,11 +26,13 @@
 #include "ondutystore.h"
 
 #include <QDate>
+#include <QDateEdit>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QPushButton>
 #include <QSet>
+#include <QSignalBlocker>
 #include <QTableWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -65,7 +67,21 @@ OnDutyMainPage::OnDutyMainPage(OnDutyStore *store, QWidget *parent)
     header->addWidget(refreshBtn);
     layout->addLayout(header);
 
-    auto *tip = new QLabel(QStringLiteral("按配置分列合并显示今天前后各三天的值日内容，单元格格式为“成员 | 附加消息”；如需编辑请前往「编辑」页。"), this);
+    auto *queryRow = new QHBoxLayout;
+    queryRow->addWidget(new QLabel(QStringLiteral("查看日期："), this));
+    m_baseDate = QDate::currentDate();
+    m_dateEdit = new QDateEdit(m_baseDate, this);
+    m_dateEdit->setCalendarPopup(true);
+    m_dateEdit->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
+    m_dateEdit->setDateRange(QDate(2000, 1, 1), QDate(2100, 12, 31));
+    m_dateEdit->setToolTip(QStringLiteral("选择任意日期，查看该日期前后各三天的值日安排"));
+    queryRow->addWidget(m_dateEdit);
+    auto *todayBtn = new QPushButton(QStringLiteral("回到今天"), this);
+    queryRow->addWidget(todayBtn);
+    queryRow->addStretch();
+    layout->addLayout(queryRow);
+
+    auto *tip = new QLabel(QStringLiteral("按配置分列合并显示所选日期前后各三天的值日内容，单元格格式为“成员 | 附加消息”；如需编辑请前往「编辑」页。"), this);
     tip->setStyleSheet(QStringLiteral("color: #666;"));
     layout->addWidget(tip);
 
@@ -83,12 +99,34 @@ OnDutyMainPage::OnDutyMainPage(OnDutyStore *store, QWidget *parent)
     layout->addWidget(m_emptyLabel);
 
     connect(refreshBtn, &QPushButton::clicked, this, &OnDutyMainPage::refresh);
+    connect(m_dateEdit, &QDateEdit::dateChanged, this, [this](const QDate &date) {
+        m_baseDate = date;
+        m_followToday = (date == QDate::currentDate());
+        refresh();
+    });
+    connect(todayBtn, &QPushButton::clicked, this, [this]() {
+        const QDate today = QDate::currentDate();
+        m_followToday = true;
+        m_baseDate = today;
+        {
+            const QSignalBlocker blocker(m_dateEdit);
+            m_dateEdit->setDate(today);
+        }
+        refresh();
+    });
 
     auto *timer = new QTimer(this);
     timer->setInterval(60000);
     connect(timer, &QTimer::timeout, this, [this]() {
-        if (QDate::currentDate() != m_lastDate)
+        if (QDate::currentDate() != m_lastDate) {
+            const QDate today = QDate::currentDate();
+            if (m_followToday) {
+                m_baseDate = today;
+                const QSignalBlocker blocker(m_dateEdit);
+                m_dateEdit->setDate(today);
+            }
             refresh();
+        }
     });
     timer->start();
     refresh();
@@ -96,9 +134,14 @@ OnDutyMainPage::OnDutyMainPage(OnDutyStore *store, QWidget *parent)
 
 void OnDutyMainPage::refresh() {
     const QDate today = QDate::currentDate();
+    const QDate base = m_baseDate.isValid() ? m_baseDate : today;
     m_lastDate = today;
     m_todayLabel->setText(QStringLiteral("今天：%1  %2").arg(today.toString(QStringLiteral("yyyy-MM-dd")),
                                                            weekdayName(today)));
+    if (m_dateEdit && m_dateEdit->date() != base) {
+        const QSignalBlocker blocker(m_dateEdit);
+        m_dateEdit->setDate(base);
+    }
 
     m_table->setRowCount(0);
     int rowCount = 0;
@@ -120,13 +163,17 @@ void OnDutyMainPage::refresh() {
     for (int offset = -3; offset <= 3; ++offset) {
         if (enabledConfigs.isEmpty())
             break;
-        const QDate date = today.addDays(offset);
+        const QDate date = base.addDays(offset);
         const int row = m_table->rowCount();
         m_table->insertRow(row);
         ++rowCount;
+        const QString centerMark = offset == 0
+                                       ? (base == today ? QStringLiteral("（今天）")
+                                                        : QStringLiteral("（所选日期）"))
+                                       : QString();
         const QString dateText = QStringLiteral("%1\n%2%3")
                                      .arg(date.toString(QStringLiteral("MM-dd")), weekdayName(date),
-                                          offset == 0 ? QStringLiteral("（今天）") : QString());
+                                          centerMark);
         auto *dateItem = new QTableWidgetItem(dateText);
         dateItem->setTextAlignment(Qt::AlignCenter);
         if (offset == 0) {

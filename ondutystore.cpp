@@ -41,11 +41,14 @@ using namespace we;
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QTimer>
 #include <QUuid>
 
 namespace {
-constexpr auto kFileName = "onduty.json";
-constexpr auto kRostersFileName = "rosters.json";
+constexpr auto kTodayExportFileName = "onduty.json";
+constexpr auto kConfigsFileName = "configs.json";
+constexpr auto kRecordsDirName = "records";
+constexpr auto kRostersDirName = "rosters";
 constexpr auto kSettingsFileName = "settings.json";
 constexpr auto kVersion = 1;
 
@@ -83,6 +86,27 @@ DutyDay dayFromJson(const QJsonObject &o) {
     }
     return day;
 }
+
+QJsonObject daysToJson(const QMap<QDate, DutyDay> &days) {
+    QJsonObject obj;
+    for (auto it = days.constBegin(); it != days.constEnd(); ++it) {
+        if (it.value().isEmpty())
+            continue;
+        obj.insert(dateKey(it.key()), dayToJson(it.value()));
+    }
+    return obj;
+}
+
+QMap<QDate, DutyDay> daysFromJson(const QJsonObject &days) {
+    QMap<QDate, DutyDay> result;
+    for (auto it = days.constBegin(); it != days.constEnd(); ++it) {
+        const QDate date = QDate::fromString(it.key(), Qt::ISODate);
+        if (!date.isValid())
+            continue;
+        result.insert(date, dayFromJson(it.value().toObject()));
+    }
+    return result;
+}
 } // namespace
 
 OnDutyStore::OnDutyStore(const QString &dataDir, const QString &configDir,
@@ -94,6 +118,14 @@ OnDutyStore::OnDutyStore(const QString &dataDir, const QString &configDir,
     QDir().mkpath(m_configDir);
     buildSettings();
     load();
+    writeTodayExport();
+    auto *todayTimer = new QTimer(this);
+    todayTimer->setInterval(60000);
+    connect(todayTimer, &QTimer::timeout, this, [this]() {
+        if (QDate::currentDate() != m_lastTodayExportDate)
+            writeTodayExport();
+    });
+    todayTimer->start();
 }
 
 OnDutyStore::~OnDutyStore() {
@@ -103,12 +135,28 @@ OnDutyStore::~OnDutyStore() {
     m_settingsTemplate = nullptr;
 }
 
-QString OnDutyStore::filePath() const {
-    return QDir(m_dataDir).filePath(QString::fromLatin1(kFileName));
+QString OnDutyStore::todayExportFilePath() const {
+    return QDir(m_dataDir).filePath(QString::fromLatin1(kTodayExportFileName));
 }
 
-QString OnDutyStore::rostersFilePath() const {
-    return QDir(m_dataDir).filePath(QString::fromLatin1(kRostersFileName));
+QString OnDutyStore::configsFilePath() const {
+    return QDir(m_dataDir).filePath(QString::fromLatin1(kConfigsFileName));
+}
+
+QString OnDutyStore::recordsDirPath() const {
+    return QDir(m_dataDir).filePath(QString::fromLatin1(kRecordsDirName));
+}
+
+QString OnDutyStore::recordsFilePath(const QString &configId) const {
+    return QDir(recordsDirPath()).filePath(configId + QStringLiteral(".json"));
+}
+
+QString OnDutyStore::rostersDirPath() const {
+    return QDir(m_dataDir).filePath(QString::fromLatin1(kRostersDirName));
+}
+
+QString OnDutyStore::rosterFilePath(const QString &rosterId) const {
+    return QDir(rostersDirPath()).filePath(rosterId + QStringLiteral(".json"));
 }
 
 QString OnDutyStore::settingsFilePath() const {
@@ -139,19 +187,24 @@ void OnDutyStore::buildSettings() {
 
 void OnDutyStore::loadRosters() {
     m_rosters.clear();
-    QFile file(rostersFilePath());
-    if (!file.open(QIODevice::ReadOnly))
+    const QDir dir(rostersDirPath());
+    if (!dir.exists())
         return;
-    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
-    file.close();
-    if (!doc.isObject())
-        return;
-    for (const QJsonValue &rv : doc.object().value("rosters").toArray()) {
-        const QJsonObject ro = rv.toObject();
+    const QFileInfoList files = dir.entryInfoList({QStringLiteral("*.json")},
+                                                  QDir::Files, QDir::Name);
+    for (const QFileInfo &fi : files) {
+        QFile file(fi.absoluteFilePath());
+        if (!file.open(QIODevice::ReadOnly))
+            continue;
+        const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+        file.close();
+        if (!doc.isObject())
+            continue;
+        const QJsonObject ro = doc.object();
         rt::Roster roster;
         roster.id = ro.value("id").toString();
         if (roster.id.isEmpty())
-            roster.id = newId();
+            roster.id = fi.completeBaseName();
         roster.name = ro.value("name").toString(QStringLiteral("名单"));
         for (const QJsonValue &mv : ro.value("members").toArray()) {
             const QJsonObject mo = mv.toObject();
@@ -167,28 +220,24 @@ void OnDutyStore::loadRosters() {
     }
 }
 
-bool OnDutyStore::saveRosters() const {
-    QJsonArray rosters;
-    for (const rt::Roster &roster : m_rosters) {
-        QJsonObject ro;
-        ro["id"] = roster.id;
-        ro["name"] = roster.name;
-        QJsonArray members;
-        for (const rt::RosterMember &m : roster.members) {
-            QJsonObject mo;
-            mo["id"] = m.id;
-            mo["zhName"] = m.zhName;
-            mo["enName"] = m.enName;
-            members.append(mo);
-        }
-        ro["members"] = members;
-        rosters.append(ro);
+bool OnDutyStore::saveRosterFile(const rt::Roster &roster) const {
+    if (roster.id.isEmpty())
+        return false;
+    QJsonArray members;
+    for (const rt::RosterMember &m : roster.members) {
+        QJsonObject mo;
+        mo["id"] = m.id;
+        mo["zhName"] = m.zhName;
+        mo["enName"] = m.enName;
+        members.append(mo);
     }
     QJsonObject root;
     root["version"] = kVersion;
-    root["rosters"] = rosters;
-    QDir().mkpath(m_dataDir);
-    QSaveFile file(rostersFilePath());
+    root["id"] = roster.id;
+    root["name"] = roster.name;
+    root["members"] = members;
+    QDir().mkpath(rostersDirPath());
+    QSaveFile file(rosterFilePath(roster.id));
     if (!file.open(QIODevice::WriteOnly))
         return false;
     file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
@@ -198,7 +247,7 @@ bool OnDutyStore::saveRosters() const {
 void OnDutyStore::load() {
     m_configs.clear();
     loadRosters();
-    QFile file(filePath());
+    QFile file(configsFilePath());
     if (file.open(QIODevice::ReadOnly)) {
         const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
         file.close();
@@ -213,12 +262,12 @@ void OnDutyStore::load() {
                 config.name = co.value("name").toString(QStringLiteral("值日配置"));
                 config.rosterId = co.value("rosterId").toString();
                 config.enabled = co.value("enabled").toBool(true);
-                const QJsonObject days = co.value("days").toObject();
-                for (auto it = days.constBegin(); it != days.constEnd(); ++it) {
-                    const QDate date = QDate::fromString(it.key(), Qt::ISODate);
-                    if (!date.isValid())
-                        continue;
-                    config.days.insert(date, dayFromJson(it.value().toObject()));
+                QFile recordFile(recordsFilePath(config.id));
+                if (recordFile.open(QIODevice::ReadOnly)) {
+                    const QJsonDocument recordDoc = QJsonDocument::fromJson(recordFile.readAll());
+                    recordFile.close();
+                    if (recordDoc.isObject())
+                        config.days = daysFromJson(recordDoc.object().value("days").toObject());
                 }
                 m_configs.append(config);
             }
@@ -236,10 +285,50 @@ void OnDutyStore::ensureDefaultConfig() {
     config.rosterId = m_rosters.isEmpty() ? QString() : m_rosters.first().id;
     config.enabled = true;
     m_configs.append(config);
-    save();
+    saveConfigs();
+    saveConfigDays(config.id);
 }
 
-bool OnDutyStore::save() const {
+bool OnDutyStore::saveConfigs() const {
+    QJsonArray configs;
+    for (const DutyConfig &config : m_configs) {
+        QJsonObject co;
+        co["id"] = config.id;
+        co["name"] = config.name;
+        co["rosterId"] = config.rosterId;
+        co["enabled"] = config.enabled;
+        configs.append(co);
+    }
+    QJsonObject root;
+    root["version"] = kVersion;
+    root["configs"] = configs;
+    QDir().mkpath(m_dataDir);
+    QSaveFile file(configsFilePath());
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    return file.commit();
+}
+
+bool OnDutyStore::saveConfigDays(const QString &configId) const {
+    const DutyConfig *c = config(configId);
+    if (!c)
+        return false;
+    QDir().mkpath(recordsDirPath());
+    QJsonObject root;
+    root["version"] = kVersion;
+    root["configId"] = configId;
+    root["days"] = daysToJson(c->days);
+    QSaveFile file(recordsFilePath(configId));
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    return file.commit();
+}
+
+void OnDutyStore::writeTodayExport() {
+    const QDate today = QDate::currentDate();
+    m_lastTodayExportDate = today;
     QJsonArray configs;
     for (const DutyConfig &config : m_configs) {
         QJsonObject co;
@@ -248,23 +337,22 @@ bool OnDutyStore::save() const {
         co["rosterId"] = config.rosterId;
         co["enabled"] = config.enabled;
         QJsonObject days;
-        for (auto it = config.days.constBegin(); it != config.days.constEnd(); ++it) {
-            if (it.value().isEmpty())
-                continue;
-            days.insert(dateKey(it.key()), dayToJson(it.value()));
-        }
+        const DutyDay day = config.days.value(today);
+        if (!day.isEmpty())
+            days.insert(dateKey(today), dayToJson(day));
         co["days"] = days;
         configs.append(co);
     }
     QJsonObject root;
     root["version"] = kVersion;
+    root["date"] = dateKey(today);
     root["configs"] = configs;
     QDir().mkpath(m_dataDir);
-    QSaveFile file(filePath());
+    QSaveFile file(todayExportFilePath());
     if (!file.open(QIODevice::WriteOnly))
-        return false;
+        return;
     file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-    return file.commit();
+    file.commit();
 }
 
 DutyConfig *OnDutyStore::config(const QString &id) {
@@ -294,7 +382,10 @@ QString OnDutyStore::addConfig(const QString &name, const QString &rosterId) {
     }
     config.enabled = true;
     m_configs.append(config);
-    commit();
+    saveConfigs();
+    saveConfigDays(config.id);
+    writeTodayExport();
+    emit changed();
     return config.id;
 }
 
@@ -323,7 +414,10 @@ QString OnDutyStore::duplicateConfig(const QString &id) {
     }
     copy.name = name;
     m_configs.append(copy);
-    commit();
+    saveConfigs();
+    saveConfigDays(copy.id);
+    writeTodayExport();
+    emit changed();
     return copy.id;
 }
 
@@ -331,15 +425,19 @@ void OnDutyStore::removeConfig(const QString &id) {
     for (int i = 0; i < m_configs.size(); ++i) {
         if (m_configs.at(i).id == id) {
             m_configs.removeAt(i);
+            QFile::remove(recordsFilePath(id));
             ensureDefaultConfig();
-            commit();
+            saveConfigs();
+            writeTodayExport();
+            emit changed();
             return;
         }
     }
 }
 
 void OnDutyStore::commit() {
-    save();
+    saveConfigs();
+    writeTodayExport();
     emit changed();
 }
 
@@ -366,7 +464,9 @@ void OnDutyStore::setDays(const QString &configId, const QMap<QDate, DutyDay> &d
         else
             c->days.insert(it.key(), it.value());
     }
-    commit();
+    saveConfigDays(configId);
+    writeTodayExport();
+    emit changed();
 }
 
 rt::Roster OnDutyStore::roster(const QString &id) const {
@@ -407,7 +507,7 @@ QString OnDutyStore::addRoster(const rt::Roster &roster) {
     }
     if (!replaced)
         m_rosters.append(copy);
-    saveRosters();
+    saveRosterFile(copy);
     return copy.id;
 }
 
@@ -458,7 +558,7 @@ void OnDutyStore::removeRoster(const QString &id) {
         if (c.rosterId == id)
             c.rosterId.clear();
     }
-    saveRosters();
+    QFile::remove(rosterFilePath(id));
     commit();
 }
 

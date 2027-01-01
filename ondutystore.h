@@ -97,20 +97,27 @@ signals:
     void changed();
 
 private:
-    QString filePath() const;
-    QString rostersFilePath() const;
+    QString todayExportFilePath() const;
+    QString configsFilePath() const;
+    QString recordsDirPath() const;
+    QString recordsFilePath(const QString &configId) const;
+    QString rostersDirPath() const;
+    QString rosterFilePath(const QString &rosterId) const;
     QString settingsFilePath() const;
     void buildSettings();
     void load();
     void loadRosters();
-    bool save() const;
-    bool saveRosters() const;
+    bool saveConfigs() const;
+    bool saveConfigDays(const QString &configId) const;
+    bool saveRosterFile(const rt::Roster &roster) const;
+    void writeTodayExport();
     void ensureDefaultConfig();
 
     QString m_dataDir;
     QString m_configDir;
     QList<DutyConfig> m_configs;
     QList<rt::Roster> m_rosters;
+    QDate m_lastTodayExportDate;
     we::config::WConfigTemplate *m_settingsTemplate = nullptr;
     we::config::WConfig *m_settingsConfig = nullptr;
 };
