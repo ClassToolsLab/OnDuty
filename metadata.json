@@ -1,0 +1,8 @@
+{
+    "Uuid": "dd9ee94a-7496-4851-833b-97ac0f73d81b",
+    "Name": "OnDuty",
+    "Version": "1.0.0",
+    "Author": "ClassToolsLab",
+    "Homepage": "https://github.com/ClassToolsLab/OnDuty",
+    "Desc": "值日排班管理，支持多配置、日历编辑与每日值日查看"
+}

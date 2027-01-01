@@ -1,0 +1,9 @@
+<RCC version="1.0">
+    <qresource prefix="/onduty">
+        <file>icons/app.svg</file>
+        <file>icons/home.svg</file>
+        <file>icons/edit.svg</file>
+        <file>icons/config.svg</file>
+        <file>icons/settings.svg</file>
+    </qresource>
+</RCC>
